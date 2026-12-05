@@ -21,7 +21,7 @@ app/
   api/
     catches/          # CRUD for catch records
     conditions/       # USGS water data + Open-Meteo weather
-    feed/             # Read-only server-to-server feed (Bearer FEED_TOKEN), e.g. feed/river
+    feed/             # Read-only server-to-server feed (Bearer FEED_TOKEN): feed/river, feed/forecast
     identify/         # Gemini AI fish identification
     profile/          # User profile (net hole size, etc.)
     resolve-location/ # Server-side waterway resolver (Overpass + Mapbox + Nominatim)
@@ -66,6 +66,8 @@ scripts/migrate-from-supabase.mjs  # one-off Supabase → D1/R2 copy
 - **Voice notes**: `components/journal/VoiceNotesButton.tsx` (a "Narrate" mic button beside the Notes label on the new/edit trip forms) records with `MediaRecorder` (Opus in webm on Android/Chrome) -> POST audio to `/api/transcribe` -> Gemini 2.5 Flash transcribes + cleans it up (strips fillers/false-starts, fixes grammar) -> the tidied text is appended to the notes textarea, still keyboard-editable. Audio is sent inline (20MB cap; route rejects >18MB) with the recorded mime type passed through as `inline_data.mime_type`.
 - **Conditions flow**: Location selected -> auto-fetch river data (USGS for US, Environment Agency for UK with NRFA fallback) + Open-Meteo (air temp, weather, baro, wind) -> displayed in ConditionsPanel.
 - **Feed API** (`/api/feed/*`, for other apps like Screens): exempt from the session-cookie check in `middleware.ts`; every route must call `requireFeedToken(req)` (`lib/feedAuth.ts`, constant-time compare against `FEED_TOKEN`) first. `GET /api/feed/river?site=<usgs id>&days=7` (days 1–30) returns `{site, name, lat, lng, unit_flow:'cfs', unit_level:'ft', points:[{t, flow, level}], latest, fetched_at, source}` — 15-min provisional IV for 00060/00065, `-999999` dropped. `lib/usgs.ts` `fetchRiverSeries` tries legacy `waterservices.usgs.gov` then falls back to `api.waterdata.usgs.gov/ogcapi/v1` (also the authority on unknown sites → 404; both failing → 502). Responses are cached 10 min in `caches.default` keyed on site+days (header `X-Feed-Cache: HIT|MISS`).
+- **Forecast feed**: `GET /api/feed/forecast?lat=&lng=` (any point — Screens' weather location, not a river) returns `{place, tz, current:{temp_f, observed_at}|null, days:[{date, dow, hi_f|null, lo_f|null, short, icon, precip_pct}] (7), source:'nws'|'open-meteo', fetched_at}`. Logic in `lib/forecast.ts` (no `@/` imports so `npm test` — `node --test tests/*.test.mjs`, Node ≥22.18 strips TS types — can load it). US-ish points try NWS (`/points` → `forecast` 12-h periods paired day→following night; a night-first forecast makes day 1 low-only; current = first `observationStations` station's latest obs, `null` if older than 2 h) and fall back to Open-Meteo (also used everywhere else; place via Nominatim reverse). Icon follows the Screens brief precedence (storm > mix > snow > rain > sun > cloud) over the full NWS text; `short` is the first clause, ≤18 chars. Cached 15 min keyed on lat/lng rounded to 2 dp.
+- `npm run lint` is not configured (`next lint` prompts interactively) — type-check with `npx tsc --noEmit` instead.
 - **USGS gauge lookup**: Hardcoded table (`lib/usgs.ts`, shared with the feed) of ~20 rivers -> fallback to nearest gauge search by lat/lng.
 - **UK conditions routing**: `lib/geoUtils.ts` `isUK(lat, lng)` bounding-box check. UK trips fetch from Environment Agency real-time API (`environment.data.gov.uk/flood-monitoring`), falling back to NRFA (`nrfa.ceh.ac.uk/api`) for Scotland/Wales/NI or older trip dates. UK conditions display in metric (m³/s, m, °C); US in imperial. Both APIs are free with no auth.
 - **Image handling**: Photos compressed client-side before upload. R2 bucket: `drift-journal-photos`. `/api/upload` forces the key to `${session.user.id}/<catchId>.<ext>` and returns a `?v=<timestamp>` URL so a replaced photo isn't served stale from cache.
@@ -81,7 +83,8 @@ scripts/migrate-from-supabase.mjs  # one-off Supabase → D1/R2 copy
 npm run dev      # Next dev server (bindings from wrangler.jsonc via OpenNext)
 npm run preview  # Build for Workers and run locally in workerd
 npm run deploy   # Build and deploy to driftjournal.pmansour.com
-npm run lint     # ESLint
+npm test         # node --test tests/*.test.mjs (pure-logic unit tests)
+npm run lint     # ESLint (not configured; prompts — use npx tsc --noEmit)
 npx wrangler d1 migrations apply DB --remote   # apply new migrations/ files
 ```
 
