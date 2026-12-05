@@ -21,6 +21,7 @@ app/
   api/
     catches/          # CRUD for catch records
     conditions/       # USGS water data + Open-Meteo weather
+    feed/             # Read-only server-to-server feed (Bearer FEED_TOKEN), e.g. feed/river
     identify/         # Gemini AI fish identification
     profile/          # User profile (net hole size, etc.)
     resolve-location/ # Server-side waterway resolver (Overpass + Mapbox + Nominatim)
@@ -53,7 +54,7 @@ scripts/migrate-from-supabase.mjs  # one-off Supabase → D1/R2 copy
 ## Config & Secrets
 
 - Plain vars (`NEXT_PUBLIC_APP_URL`, `PHOTOS_PUBLIC_URL`, `EMAIL_FROM`) and bindings live in `wrangler.jsonc`.
-- Worker secrets (`wrangler secret put`): `GEMINI_API_KEY`, `GARMIN_TOKEN_KEY` (must equal the old Supabase service-role key so pre-migration Garmin tokens decrypt).
+- Worker secrets (`wrangler secret put`): `GEMINI_API_KEY`, `GARMIN_TOKEN_KEY` (must equal the old Supabase service-role key so pre-migration Garmin tokens decrypt), `FEED_TOKEN` (bearer token for the read-only `/api/feed/*` namespace; Screens (screens.pmansour.com) holds the same value as `DRIFT_FEED_TOKEN`). Preview versions (`wrangler versions upload`) share the Worker's secrets.
 - `NEXT_PUBLIC_MAPBOX_TOKEN` is inlined at build time — put it in `.env.production.local` before `npm run deploy`.
 - Local dev: secrets in `.dev.vars`; `npx wrangler d1 migrations apply DB --local` once.
 
@@ -64,7 +65,8 @@ scripts/migrate-from-supabase.mjs  # one-off Supabase → D1/R2 copy
 - **Fish ID flow**: Photo -> compress to 1200px -> base64 -> POST /api/identify -> Gemini 2.5 Flash -> returns `{species, length, confidence}`.
 - **Voice notes**: `components/journal/VoiceNotesButton.tsx` (a "Narrate" mic button beside the Notes label on the new/edit trip forms) records with `MediaRecorder` (Opus in webm on Android/Chrome) -> POST audio to `/api/transcribe` -> Gemini 2.5 Flash transcribes + cleans it up (strips fillers/false-starts, fixes grammar) -> the tidied text is appended to the notes textarea, still keyboard-editable. Audio is sent inline (20MB cap; route rejects >18MB) with the recorded mime type passed through as `inline_data.mime_type`.
 - **Conditions flow**: Location selected -> auto-fetch river data (USGS for US, Environment Agency for UK with NRFA fallback) + Open-Meteo (air temp, weather, baro, wind) -> displayed in ConditionsPanel.
-- **USGS gauge lookup**: Hardcoded table of ~20 rivers -> fallback to nearest gauge search by lat/lng.
+- **Feed API** (`/api/feed/*`, for other apps like Screens): exempt from the session-cookie check in `middleware.ts`; every route must call `requireFeedToken(req)` (`lib/feedAuth.ts`, constant-time compare against `FEED_TOKEN`) first. `GET /api/feed/river?site=<usgs id>&days=7` (days 1–30) returns `{site, name, lat, lng, unit_flow:'cfs', unit_level:'ft', points:[{t, flow, level}], latest, fetched_at, source}` — 15-min provisional IV for 00060/00065, `-999999` dropped. `lib/usgs.ts` `fetchRiverSeries` tries legacy `waterservices.usgs.gov` then falls back to `api.waterdata.usgs.gov/ogcapi/v1` (also the authority on unknown sites → 404; both failing → 502). Responses are cached 10 min in `caches.default` keyed on site+days (header `X-Feed-Cache: HIT|MISS`; the Cache API is a no-op on `*.workers.dev` preview URLs, so only the custom domain shows HITs).
+- **USGS gauge lookup**: Hardcoded table (`lib/usgs.ts`, shared with the feed) of ~20 rivers -> fallback to nearest gauge search by lat/lng.
 - **UK conditions routing**: `lib/geoUtils.ts` `isUK(lat, lng)` bounding-box check. UK trips fetch from Environment Agency real-time API (`environment.data.gov.uk/flood-monitoring`), falling back to NRFA (`nrfa.ceh.ac.uk/api`) for Scotland/Wales/NI or older trip dates. UK conditions display in metric (m³/s, m, °C); US in imperial. Both APIs are free with no auth.
 - **Image handling**: Photos compressed client-side before upload. R2 bucket: `drift-journal-photos`. `/api/upload` forces the key to `${session.user.id}/<catchId>.<ext>` and returns a `?v=<timestamp>` URL so a replaced photo isn't served stale from cache.
 - **Offline trip flow**: A trip created while `navigator.onLine === false` (or saved-online that fails partway through) is enqueued to IndexedDB (`lib/offline/db.ts`: `pendingTrips`, `pendingCatches`, `pendingPhotos`). The service worker (`app/sw.ts`) is `NetworkOnly` for `/api/*` so cached mutations are never served stale. `SyncRunner` drains the queue on mount, on `online`, on tab visibility, and every 5 min while visible. Upserts on `/api/trips` and `/api/catches` are keyed on the client-supplied `id` (`upsertTrip`/`upsertCatch` in `lib/db`) so replays are idempotent. The `OfflineBadge` shows `Offline`, `N pending · tap to sync` (with a spinner while draining), or `Sign in to sync` if the session expires mid-drain.

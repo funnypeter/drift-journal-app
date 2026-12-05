@@ -8,12 +8,14 @@ export function middleware(req: NextRequest) {
   const hasSession = !!req.cookies.get('dj_session')?.value
 
   // Public: the share route (anyone with the link can view a public trip),
-  // photos, the auth pages and the sign-in API.
+  // photos, the auth pages and the sign-in API. /api/feed/* is server-to-server
+  // and enforces its own bearer token (lib/feedAuth.ts) in each route.
   const isPublic =
     pathname.startsWith('/auth') ||
     pathname.startsWith('/share') ||
     pathname.startsWith('/photos') ||
-    pathname === '/api/auth'
+    pathname === '/api/auth' ||
+    pathname.startsWith('/api/feed/')
 
   if (!hasSession && !isPublic) {
     if (pathname.startsWith('/api/')) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
