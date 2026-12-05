@@ -1,29 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { isUK } from '@/lib/geoUtils'
-
-// USGS gauge lookup table
-const USGS_GAUGES: Record<string, string> = {
-  'Middle Fork Snoqualmie River': '12141300',
-  'Snoqualmie River': '12149000',
-  'Skykomish River': '12134500',
-  'Yakima River': '12499000',
-  'Cedar River': '12115000',
-  'Sammamish River': '12125000',
-  'Green River': '12106700',
-  'Methow River': '12449950',
-  'Skagit River': '12194000',
-  'Madison River': '06043500',
-  'Gallatin River': '06043000',
-  'Yellowstone River': '06191500',
-  'Snake River': '13037500',
-  'Silver Creek': '13150800',
-  'Salmon River': '13302500',
-  'Deschutes River': '14076500',
-  'Rogue River': '14358000',
-  'Beaverkill River': '01421000',
-  'Battenkill River': '01362500',
-  'South Platte River': '09080000',
-}
+import { USGS_GAUGES, findNearestGauge } from '@/lib/usgs'
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
@@ -307,25 +284,4 @@ async function fetchNRFA(lat: number, lng: number, date: string | null): Promise
   } catch {
     return null
   }
-}
-
-async function findNearestGauge(lat: number, lng: number): Promise<string | null> {
-  try {
-    const url = `https://waterservices.usgs.gov/nwis/site/?format=rdb&bBox=${(lng-0.5).toFixed(2)},${(lat-0.5).toFixed(2)},${(lng+0.5).toFixed(2)},${(lat+0.5).toFixed(2)}&parameterCd=00060&siteType=ST&siteStatus=active`
-    const resp = await fetch(url, { signal: AbortSignal.timeout(10000) })
-    if (!resp.ok) return null
-    const text = await resp.text()
-    const lines = text.split('\n').filter(l => /^\d/.test(l))
-    if (!lines.length) return null
-    let best: string | null = null, bestDist = Infinity
-    for (const line of lines) {
-      const cols = line.split('\t')
-      if (cols.length < 6) continue
-      const slat = parseFloat(cols[4]), slng = parseFloat(cols[5])
-      if (!slat || !slng) continue
-      const dist = Math.sqrt((slat-lat)**2 + (slng-lng)**2)
-      if (dist < bestDist) { bestDist = dist; best = cols[1] }
-    }
-    return best
-  } catch { return null }
 }
